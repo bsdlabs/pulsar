@@ -1,40 +1,46 @@
+version: "2"
 run:
-  go: '1.19'
-  tests: false
-
-issues:
-  include:
-    - EXC0001
-    - EXC0005
-    - EXC0011
-    - EXC0012
-    - EXC0013
-
-  max-issues-per-linter: 0
-  max-same-issues: 0
-
+  go: "1.26"
+  tests: true
 linters:
+  disable:
+    - errcheck
+    - goconst
   enable:
     - bodyclose
     - dupl
-    - exportloopref
-    - goconst
     - godot
     - godox
-    - goimports
-    - gosimple
-    - goprintffuncname
-    - varnamelen
     - gosec
-    - ifshort
+    - goprintffuncname
     - misspell
+    - nolintlint
     - prealloc
     - rowserrcheck
-    - varcheck
     - sqlclosecheck
     - unconvert
     - unparam
-    - unused
     - whitespace
-    - wsl
-    - nolintlint
+    - wsl_v5
+  settings:
+    gosec:
+      excludes:
+        - G104
+  exclusions:
+    generated: lax
+    presets:
+      - common-false-positives
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+formatters:
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$

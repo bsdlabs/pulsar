@@ -1,2 +1,7 @@
-/pulsar
-config.json
+!config.example.yaml
+.vscode
+/bot
+/pulsar-bot
+/pulsar-relay
+/relay
+config*.yaml

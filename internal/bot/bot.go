@@ -1,104 +1,97 @@
-/*
- * SPDX-License-Identifier: BSD-2-Clause
- *
- * Copyright (c) Lewis Cook <lcook@FreeBSD.org>
- */
+// SPDX-License-Identifier: BSD-2-Clause
+//
+// Copyright (c) Lewis Cook <lcook@FreeBSD.org>
 package bot
 
 import (
-	"net/http"
-
 	"github.com/bwmarrin/discordgo"
-	"github.com/lcook/pulsar/internal/bot/command"
-	"github.com/lcook/pulsar/internal/pulse/hook/git"
-	"github.com/lcook/pulsar/internal/relay"
-	"github.com/lcook/pulsar/internal/util"
-	"github.com/lcook/pulsar/internal/version"
 	log "github.com/sirupsen/logrus"
+
+	"github.com/lcook/pulsar/internal/config"
+	"github.com/lcook/pulsar/internal/version"
 )
 
-type Handler []relay.Hook
-
-type Pulsar struct {
-	Port  string `json:"event_listener_port"`
-	Token string `json:"discord_bot_token"`
+type Bot struct {
+	Settings config.Settings
+	Session  *discordgo.Session
 }
 
-type logError struct {
-	*log.Entry
-	Message string
-	Error   error
+func New(path string) (*Bot, error) {
+	log.WithFields(log.Fields{
+		"file": path,
+	}).Info("Loading configuration settings")
+
+	settings, err := config.FromFile[config.Settings](path)
+	if err != nil {
+		return nil, err
+	}
+
+	log.Info("Setting up new Discord session")
+
+	session, err := discordgo.New("Bot " + settings.Token)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Bot{
+		Settings: settings,
+		Session:  session,
+	}, nil
 }
 
-func (p *Pulsar) Session(config string) (*discordgo.Session, *logError) {
-	entry := func(err error, s string) *logError {
-		return &logError{
-			log.WithFields(log.Fields{
-				"error": err,
-			}), s, err,
+func (b *Bot) Run(
+	intents discordgo.Intent,
+	status bool,
+	handlers ...[]any,
+) error {
+	b.Session.Identify.Intents = intents
+	b.Session.State.MaxMessageCount = 500
+
+	log.Info("Starting websocket connection with Discord")
+
+	err := b.Session.Open()
+	if err != nil {
+		return err
+	}
+
+	if status {
+		b.Session.UpdateGameStatus(0, version.Build)
+	}
+
+	var _handlers []any
+
+	for _, slice := range handlers {
+		_handlers = append(_handlers, slice...)
+	}
+
+	if len(_handlers) > 0 {
+		log.Infof("Registering %d Discord event handler(s)", len(_handlers))
+
+		for _, handler := range _handlers {
+			b.Session.AddHandler(handler)
 		}
 	}
 
-	log.Printf("init discord session ...")
-
-	session, err := discordgo.New("Bot " + p.Token)
-	if err != nil {
-		return nil, entry(err, "could not create discord session")
-	}
-
-	err = session.Open()
-	if err != nil {
-		return nil, entry(err, "could not open discord connection")
-	}
-
-	log.WithFields(log.Fields{
-		"id":   session.State.User.ID,
-		"user": session.State.User.Username,
-	}).Info("discord session started")
-
-	session.AddHandler(command.BugHandler)
-	session.AddHandler(command.RoleHandler)
-
-	session.Identify.Intents = discordgo.IntentsGuildMessages
-
-	_ = session.UpdateGameStatus(0, version.Build)
-
-	log.Printf("init pulsar-%s ...", version.Build)
-
-	srv, err := relay.InitMux(session, Handler{
-		&git.Pulse{Option: (relay.DefaultOptions)},
-	}, config, p.Port)
-
-	if err != nil {
-		return nil, entry(err, "could not start pulsar server")
-	}
-
-	log.WithFields(log.Fields{
-		"port": p.Port,
-	}).Info("pulsar server started")
-
-	if err := srv.ListenAndServe(); err != nil &&
-		err != http.ErrServerClosed {
-		return nil, entry(err, "could not listen on port")
-	}
-
-	return session, entry(nil, "")
+	return nil
 }
 
-func Run(config string) {
-	pulsar, err := util.GetConfig[Pulsar](config)
+func (b *Bot) Init(
+	name string,
+	intents discordgo.Intent,
+	status bool,
+	handlers ...[]any,
+) error {
+	log.Printf("Initialising %s", name)
+
+	err := b.Run(intents, status, handlers...)
 	if err != nil {
-		log.WithFields(log.Fields{
-			"error": err,
-		}).Fatal("could not open configuration file")
+		return err
 	}
 
-	log.Infof("loaded configuration settings (%s)", config)
+	log.WithFields(log.Fields{
+		"user_id":  b.Session.State.User.ID,
+		"username": b.Session.State.User.Username,
+	}).Info("Discord session started")
 
-	session, entry := pulsar.Session(config)
-	if entry.Error != nil {
-		entry.Fatal(entry.Message)
-	}
-
-	_ = session.Close()
+	return nil
 }

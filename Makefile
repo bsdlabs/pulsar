@@ -1,71 +1,94 @@
 # SPDX-License-Identifier: BSD-2-Clause
 #
 # Copyright (c) Lewis Cook <lcook@FreeBSD.org>
-.POSIX:
+.PHONY: build container container-push update test lint clean
+.DELETE_ON_ERROR:
 
-include config.mk
+.DEFAULT_GOAL = build
 
-default: targets
+VER = 0.2.0
+PROGS = bot relay
 
-build:
-	@echo ">>> Building ${PROGRAM}@${VERSION} for ${OPSYS}"
-	GOOS=${OPSYS:tl} ${GO_CMD} build ${GO_FLAGS} -o ${PROGRAM}\
-	     && strip -s ${PROGRAM}
+GH_ACCOUNT = lcook
+GH_PROJECT = pulsar
 
-clean:
-	@echo ">>> Cleaning up project root directory"
-	${GO_CMD} clean
+GIT_HASH = $(shell git rev-parse --short HEAD)
+GIT_BRANCH = $(shell git symbolic-ref HEAD 2>/dev/null | sed 's,refs/heads/,,')
+GIT_DIRTY = $(shell git status --porcelain)
 
-install: build
-	@echo ">>> Installing ${PROGRAM} and configuration file"
-.if !exists(${CFGDIR})
-	@echo ">> Creating configuration directory"
-	mkdir -p ${CFGDIR}
-.endif
-.if !exists(${JSON})
-	@echo ">> No configuration file \`${JSON}\` found in project root directory"
-	@echo "   You may use the example configuration \`config.example.json\` to get"
-	@echo "   started.  Make sure to rename the example afterwards accordingly and"
-	@echo "   reinstall, or copy to the directory \`${CFGDIR}\`"
-	@sleep 4
-.else
-	install -m600 ${JSON} ${CFGDIR}
-.endif
-	install -m755 ${PROGRAM} ${SBINDIR}
-        # Do not install the RC service script on
-        # a non-FreeBSD host.
-.if ${OPSYS:tl} == "freebsd"
-	install -m755 ${RC} ${RCDIR}/${RC:C/\.in//}
-.endif
+ifeq ($(strip $(GIT_HASH)),)
+GIT_HASH := unknown
+IMAGE_TAG = latest
+else
+ifneq ($(strip $(GIT_DIRTY)),)
+GIT_HASH := $(GIT_HASH)-dirty
+endif
+IMAGE_TAG = $(GIT_HASH)
+endif
 
-deinstall:
-	@echo ">>> Deinstalling ${PROGRAM}"
-	rm -rfv ${CFGDIR} ${SBINDIR}/${PROGRAM} ${RCDIR}/${RC:C/\.in//}
+ifeq ($(strip $(GIT_BRANCH)),)
+VER := $(VER)-$(GIT_HASH)
+else
+VER := $(GIT_BRANCH)/$(VER)-$(GIT_HASH)
+endif
 
-targets:
-	@echo Targets: ${.ALLTARGETS:S/^default//:S/.END//:S/targets//}
+UNAME_S = $(shell uname -s)
+
+ifeq ($(UNAME_S),FreeBSD)
+PODMAN_ARGS = --network=host
+endif
+OCI_REPO ?= localhost
+OCI_TAG = $(OCI_REPO)/$(GH_PROJECT):$(IMAGE_TAG)
+ifneq ($(OCI_REPO),localhost)
+OCI_TAG = $(OCI_REPO)/$(GH_ACCOUNT)/$(GH_PROJECT):$(IMAGE_TAG)
+endif
+
+GO_MODULE = github.com/$(GH_ACCOUNT)/$(GH_PROJECT)
+GO_FLAGS = -v -ldflags "-s -w -X $(GO_MODULE)/internal/version.Build=$(VER)"
+
+build: $(PROGS)
+
+$(PROGS):
+	@echo "|> Building $@@$(VER)"
+	go build $(GO_FLAGS) -o $@ cmd/$(GH_PROJECT)-$@/$@.go
+
+container:
+	@for prog in $(PROGS); do \
+		echo "|> Building $$prog@$(VER) container image"; \
+		if [ "$(OCI_REPO)" != "localhost" ]; then \
+			TAG_NAME=$$(echo "$(OCI_TAG)" | sed "s/$(GH_PROJECT)/$(GH_PROJECT)\/$$prog/"); \
+		else \
+			TAG_NAME=$$(echo "$(OCI_TAG)" | sed "s/$(GH_PROJECT)/$(GH_PROJECT)-$$prog/"); \
+		fi; \
+		podman build $(PODMAN_ARGS) --file container/$(UNAME_S)-$$prog --tag $$TAG_NAME .; \
+	done
+
+container-push:
+	@for prog in $(PROGS); do \
+		echo "|> Pushing $$prog@$(VER) to $(OCI_REPO)"; \
+		if [ "$(OCI_REPO)" != "localhost" ]; then \
+			TAG_NAME=$$(echo "$(OCI_TAG)" | sed "s/$(GH_PROJECT)/$(GH_PROJECT)\/$$prog/"); \
+		else \
+			TAG_NAME=$$(echo "$(OCI_TAG)" | sed "s/$(GH_PROJECT)/$(GH_PROJECT)-$$prog/"); \
+		fi; \
+		podman push $$TAG_NAME; \
+	done
 
 update:
-	@echo ">>> Updating and tidying up Go dependencies"
-	${GO_CMD} get -u -v
-	${GO_CMD} mod tidy -v
-	${GO_CMD} mod verify
+	@echo "|> Updating and tidying up Go dependencies"
+	go get -u -v ./...
+	go mod tidy -v
+	go mod verify
 
 test:
-	@echo ">>> Running Go unit tests"
-	${GO_CMD} test -v ./...
+	@echo "|> Running Go unit tests"
+	go test -v -race -cover ./...
 
 lint:
-	@echo ">>> Linting Go files"
-.if !exists(${GOLANGCI_CMD})
-	@echo ">> golangci-lint binary \`${GOLANGCI_CMD}\` not found on host"
-	@echo "   Check if \`PREFIX\` is set correctly and whether the accompanying package is installed"
-	@false
-.endif
-	${GOLANGCI_CMD} run
+	@echo "|> Running linter on Go files"
+	golangci-lint run
 
-format:
-	@echo ">>> Formatting Go files"
-	find . -name "*.go" -exec ${GOFMT_CMD} -w {} \;
-
-.PHONY: build clean default deinstall install targets update format lint test
+clean:
+	@echo "|> Cleaning up project root directory"
+	go clean
+	rm -f $(PROGS)
